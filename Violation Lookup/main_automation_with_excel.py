@@ -22,10 +22,14 @@ from update_manual_violation_from_excel import (
 from pathlib import Path
 from openpyxl import load_workbook
 import pandas as pd
+import shutil
 
 from db_config import get_process_date_range_strings
 
-PREFER_CCH_TXN_ID_IN_LIFE_CYCLE_FILES = True
+# ICICI lifecycle files match the violation report on Agency Tran Id.
+# Set True only for YES bank files, which have no Agency Txn Id.
+PREFER_CCH_TXN_ID_IN_LIFE_CYCLE_FILES = False
+FINAL_REPORTS_BASE_FOLDER = Path(__file__).resolve().parent / "Final_reports"
 
 
 def build_combined_report_filename(
@@ -42,6 +46,23 @@ def get_combined_report_path(
         Path(base_folder)
         / build_combined_report_filename(plaza_name, from_date, to_date)
     )
+
+
+def store_combined_report_in_plaza_folder(
+    report_path: str,
+    plaza_name_idfc: str,
+    base_folder: str = str(FINAL_REPORTS_BASE_FOLDER),
+) -> Path:
+    """Move a completed report into Final_reports/<Plaza_name_IDFC>/."""
+    source_path = Path(report_path).resolve()
+    plaza_folder = Path(base_folder) / plaza_name_idfc
+    plaza_folder.mkdir(parents=True, exist_ok=True)
+    destination_path = (plaza_folder / source_path.name).resolve()
+
+    if source_path != destination_path:
+        shutil.move(str(source_path), str(destination_path))
+
+    return destination_path
 
 
 def mark_done_in_reference_excel(excel_file_path: str, row_index: int):
@@ -171,7 +192,7 @@ def process_violation_lookup(
     excel_file_path: str,
     folder_path: str,
     prefer_cch_txn_id_in_life_cycle_files: bool = False,
-):
+    ):
     print(f"\n{'=' * 80}")
     print("VIOLATION LOOKUP PROCESSING")
     print(f"{'=' * 80}")
@@ -272,7 +293,7 @@ def process_plazas_from_excel(
     excel_file_path: str,
     life_cycle_base_folder: str,
     resume_from_violation_lookup: bool = False,
-    combined_report_base_folder: str = ".",
+    combined_report_base_folder: str = str(FINAL_REPORTS_BASE_FOLDER),
    ):
     try:
         from_date, to_date = get_process_date_range_strings()
@@ -322,7 +343,7 @@ def process_plazas_from_excel(
                     plaza_name_db,
                     from_date,
                     to_date,
-                    combined_report_base_folder,
+                    str(Path(combined_report_base_folder) / plaza_name_idfc),
                 )
                 print(f"Resume file path assumed: {output_path}")
                 if not Path(output_path).exists():
@@ -385,8 +406,10 @@ def process_plazas_from_excel(
                     plaza_name_db, lifecycle_date_totals
                 )
                 if not violation_amt_ok:
-                    print(f"Approved violation_amt update failed for {plaza_name_db}.")
-                    continue
+                    print(
+                        f"Approved violation_amt update failed for {plaza_name_db}. "
+                        "Continuing with manual violation."
+                    )
 
                 # Clear old manual violation values first
                 print(f"Clearing manual violation values for {plaza_name_db}")
@@ -418,6 +441,18 @@ def process_plazas_from_excel(
                         print(
                             f"{plaza_name_db} processed successfully. Marking as 'done' in Excel file."
                         )
+                        try:
+                            stored_report_path = store_combined_report_in_plaza_folder(
+                                output_path,
+                                plaza_name_idfc,
+                                combined_report_base_folder,
+                            )
+                            print(f"Combined report stored at: {stored_report_path}")
+                        except Exception as exc:
+                            print(
+                                f"Could not move combined report for {plaza_name_idfc} "
+                                f"to its Final_reports folder: {exc}"
+                            )
 
             else:
                 print(f"Violation lookup failed for {plaza_name_db}.")
@@ -426,9 +461,9 @@ def process_plazas_from_excel(
 if __name__ == "__main__":
     excel_file_path = "Reference_File.xlsx"
     # life_cycle_base_folder = "ICICI_files"
-    life_cycle_base_folder = "ICICI Bank reports from July07"
+    life_cycle_base_folder = "Axis bank"
     resume_from_violation_lookup = False
-    combined_report_base_folder = "."
+    combined_report_base_folder = str(FINAL_REPORTS_BASE_FOLDER)
 
     process_plazas_from_excel(
         excel_file_path,

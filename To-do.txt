@@ -1,3 +1,17 @@
-For some reason the "Manual Violations Raised (in Rs.)" are not detected after recent change in "C:\Divyesh\NHIT_dashboard_processing\Violation Lookup\main_automation_with_excel.py". Fix that for ICICI bank files.
+For ICICI bank, process reports from 30th July. Some are pending so process all plazas.
 
-ICICI files = "C:\Divyesh\NHIT_dashboard_processing\Violation Lookup\ICICI Bank reports from July07"
+Process yes bank from 5th August.
+
+Need new passwords in all Yes bank plazas.
+
+Reports of IDFC are pending from 10th August.
+
+Axis bank Odhaki Plaza done till November - 2026.
+
+Yes bank passwords pending
+Galia
+Patgaon
+Chhapar
+mahasamudram
+
+In ICICI banks some accoutns are blocked or pass asking for initial setup questions.

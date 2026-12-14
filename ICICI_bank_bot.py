@@ -35,14 +35,14 @@ from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.action_chains import ActionChains
 
 from ocr_module import extract_text, special_character_remover
-from db_config import get_process_date_range_strings
+from db_config import get_icici_report_date_range_strings
 
 
 LOGIN_URL = "https://acqweb.icici.bank.in/cebacons"
 REFERENCE_EXCEL = "ICICI_Reference_file.xlsx"
 MAX_LOGIN_ATTEMPTS = 5
 DOWNLOADS_FOLDER = r"C:\Users\Divyesh Parmar\Downloads"
-# Date range comes from PROCESS_FROM_DATE / PROCESS_TO_DATE in project-root .env
+# Date range comes from ICICI_REPORT_FROM_DATE / ICICI_REPORT_TO_DATE in project-root .env
 INTERVAL_SOURCE_MODE = "date_range"  # "date_range" or "excel"
 INTERVAL_LIST_EXCEL = "ICICI_interval_list.xlsx"
 SKIPPED_INTERVALS_EXCEL = "ICICI_skipped_intervals.xlsx"
@@ -767,7 +767,7 @@ def process_reference_file(
   ) -> bool:
     """Read rows from reference Excel and perform row-wise login attempts."""
     if date_range_start is None or date_range_end is None:
-        date_range_start, date_range_end = get_process_date_range_strings()
+        date_range_start, date_range_end = get_icici_report_date_range_strings()
 
     reference_path = Path(excel_file_path)
     if not reference_path.exists():
@@ -937,12 +937,12 @@ def process_reference_file(
 
 def main():
     try:
-        date_range_start, date_range_end = get_process_date_range_strings()
+        date_range_start, date_range_end = get_icici_report_date_range_strings()
     except (RuntimeError, ValueError) as exc:
         print(f"\nError: {exc}")
         return
 
-    print(f"Using process date range from .env: {date_range_start} to {date_range_end}")
+    print(f"Using ICICI report date range from .env: {date_range_start} to {date_range_end}")
     process_reference_file(
         excel_file_path=REFERENCE_EXCEL,
         headless=False,

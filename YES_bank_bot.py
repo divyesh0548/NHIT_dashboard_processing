@@ -12,7 +12,8 @@ Current scope:
 8) Submit configured date range in month-sized intervals
 9) Export Debit Adjustment reports where Debit Adjustment Count > 1
 10) Rename downloads using plaza name + settlement date and move them into plaza folder
-11) Mark the row as done in Excel after all intervals are submitted
+11) Download ETC files, add Journey Type to the downloaded reports, and validate enrichment
+12) Mark the row as done in Excel only after download and enrichment succeed
 """
 
 from __future__ import annotations
@@ -33,7 +34,13 @@ from selenium.webdriver.support.ui import Select
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from db_config import get_process_date_range_strings
+from db_config import get_yes_report_date_range_strings
+from add_journey_type_in_report import (
+    download_etc_files,
+    get_etc_files_folder,
+    load_etc_mop_lookup,
+    process_report_files,
+)
 
 LOGIN_URL = "https://netcybl.maximusinfoware.in/frmLogin.aspx"
 REFERENCE_EXCEL = "YES_Reference_file.xlsx"
@@ -44,7 +51,7 @@ POST_LOGIN_WAIT_SECONDS = 8
 MAX_INTERVAL_ATTEMPTS = 5
 MAX_CALENDAR_SELECT_ATTEMPTS = 5
 POLL_SECONDS = 2
-# Date range comes from PROCESS_FROM_DATE / PROCESS_TO_DATE in project-root .env
+# Date range comes from YES_REPORT_FROM_DATE / YES_REPORT_TO_DATE in project-root .env
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 
@@ -81,12 +88,15 @@ def normalize_header_name(value) -> str:
 
 
 def resolve_required_columns(df: pd.DataFrame) -> dict:
-    """Resolve Plaza_name, Username, Password, Done columns case-insensitively."""
+    """Resolve required and journey-enrichment columns case-insensitively."""
     wanted = {
         "plaza_name": None,
         "username": None,
         "password": None,
         "done": None,
+        "etc_id_source": None,
+        "etc_folder": None,
+        "enrichment_status": None,
     }
 
     for col in df.columns:
@@ -94,11 +104,12 @@ def resolve_required_columns(df: pd.DataFrame) -> dict:
         if norm in wanted and wanted[norm] is None:
             wanted[norm] = col
 
-    missing = [name for name, col in wanted.items() if col is None]
+    required = ("plaza_name", "username", "password", "done", "etc_id_source")
+    missing = [name for name in required if wanted[name] is None]
     if missing:
         raise ValueError(
             f"Missing required columns in {REFERENCE_EXCEL}: {missing}. "
-            "Expected headers: Plaza_name, Username, Password, Done (case-insensitive)."
+            "Expected headers: Plaza_name, Username, Password, ETC_ID_Source, Done."
         )
 
     return wanted
@@ -125,6 +136,29 @@ def mark_done_in_excel(excel_file_path: str, row_index: int, done_header_name):
     workbook.save(excel_file_path)
     workbook.close()
     print(f"Marked row {excel_row} as done in {excel_file_path}")
+
+
+def update_reference_cell(
+    excel_file_path: str,
+    row_index: int,
+    header_name,
+    value,
+) -> None:
+    """Update a non-credential status/configuration cell in the reference file."""
+    excel_row = row_index + 2
+    workbook = load_workbook(excel_file_path)
+    sheet = workbook.active
+    target_col = None
+    for col_idx in range(1, sheet.max_column + 1):
+        if normalize_header_name(sheet.cell(row=1, column=col_idx).value) == normalize_header_name(header_name):
+            target_col = col_idx
+            break
+    if target_col is None:
+        workbook.close()
+        raise ValueError(f"Could not locate '{header_name}' in the reference Excel file.")
+    sheet.cell(row=excel_row, column=target_col, value=value)
+    workbook.save(excel_file_path)
+    workbook.close()
 
 
 def wait_for_visible_element(driver, by, value, timeout_seconds: int = MAX_ELEMENT_WAIT_SECONDS):
@@ -1367,7 +1401,11 @@ def export_current_debit_adjustment_tab(driver, plaza_name: str, settlement_date
         driver.execute_script("arguments[0].click();", export_button)
 
     downloaded_file = wait_for_new_download(download_snapshot, DOWNLOADS_FOLDER)
-    move_download_to_plaza_folder(downloaded_file, plaza_name, settlement_date_text)
+    return move_download_to_plaza_folder(
+        downloaded_file,
+        plaza_name,
+        settlement_date_text,
+    )
 
 
 def export_debit_adjustment_reports_for_current_interval(driver, plaza_name: str):
@@ -1379,7 +1417,7 @@ def export_debit_adjustment_reports_for_current_interval(driver, plaza_name: str
 
     reset_report_pagination_to_first_page(driver)
 
-    exported_count = 0
+    downloaded_paths: list[Path] = []
 
     while True:
         report_rows = driver.find_elements(
@@ -1449,8 +1487,12 @@ def export_debit_adjustment_reports_for_current_interval(driver, plaza_name: str
             driver.switch_to.window(new_tab)
 
             try:
-                export_current_debit_adjustment_tab(driver, plaza_name, settlement_text)
-                exported_count += 1
+                downloaded_path = export_current_debit_adjustment_tab(
+                    driver,
+                    plaza_name,
+                    settlement_text,
+                )
+                downloaded_paths.append(downloaded_path)
             finally:
                 try:
                     driver.close()
@@ -1462,8 +1504,10 @@ def export_debit_adjustment_reports_for_current_interval(driver, plaza_name: str
         if not open_next_report_page(driver):
             break
 
-    print(f"Exported {exported_count} Debit Adjustment report(s) for this interval.")
-    return exported_count
+    print(
+        f"Exported {len(downloaded_paths)} Debit Adjustment report(s) for this interval."
+    )
+    return downloaded_paths
 
 
 def process_reference_file(
@@ -1474,7 +1518,7 @@ def process_reference_file(
      ) -> bool:
     """Read pending rows from Excel and attempt YES Bank login for each."""
     if date_range_start is None or date_range_end is None:
-        date_range_start, date_range_end = get_process_date_range_strings()
+        date_range_start, date_range_end = get_yes_report_date_range_strings()
 
     reference_path = SCRIPT_DIR / excel_file_path
     if not reference_path.exists():
@@ -1492,6 +1536,9 @@ def process_reference_file(
     username_col = col_map["username"]
     password_col = col_map["password"]
     done_col = col_map["done"]
+    etc_id_source_col = col_map["etc_id_source"]
+    etc_folder_col = col_map["etc_folder"]
+    enrichment_status_col = col_map["enrichment_status"]
 
     pending_rows = df[
         (df[done_col].isna())
@@ -1526,15 +1573,37 @@ def process_reference_file(
         plaza_name = str(row[plaza_col]).strip() if pd.notna(row[plaza_col]) else ""
         username = str(row[username_col]).strip() if pd.notna(row[username_col]) else ""
         password = str(row[password_col]).strip() if pd.notna(row[password_col]) else ""
+        etc_id_source = (
+            str(row[etc_id_source_col]).strip().lower()
+            if pd.notna(row[etc_id_source_col])
+            else ""
+        )
+        configured_etc_folder = (
+            str(row[etc_folder_col]).strip()
+            if etc_folder_col and pd.notna(row[etc_folder_col])
+            else ""
+        )
 
         print("\n" + "=" * 80)
         print(f"Processing row {idx + 2}")
         print(f"Plaza: {plaza_name}")
         print(f"Username: {username}")
+        print(f"ETC ID source: {etc_id_source or '<missing>'}")
         print("=" * 80)
 
         if not plaza_name or not username or not password:
             print("Skipping row due to missing Plaza_name/Username/Password.")
+            fail_count += 1
+            continue
+        if not etc_id_source:
+            print("Skipping row because ETC_ID_Source is missing.")
+            if enrichment_status_col:
+                update_reference_cell(
+                    str(reference_path),
+                    idx,
+                    enrichment_status_col,
+                    "Failed: missing ETC_ID_Source",
+                )
             fail_count += 1
             continue
 
@@ -1543,6 +1612,7 @@ def process_reference_file(
         row_failed = False
         browser_attempt = 0
         driver = None
+        downloaded_report_paths: list[Path] = []
 
         while interval_index < len(intervals) and not row_failed:
             try:
@@ -1572,7 +1642,12 @@ def process_reference_file(
 
                 interval_start, interval_end = intervals[interval_index]
                 set_date_range_and_show(driver, interval_start, interval_end)
-                export_debit_adjustment_reports_for_current_interval(driver, plaza_name)
+                downloaded_report_paths.extend(
+                    export_debit_adjustment_reports_for_current_interval(
+                        driver,
+                        plaza_name,
+                    )
+                )
                 interval_index += 1
                 browser_attempt = 0
 
@@ -1607,9 +1682,56 @@ def process_reference_file(
             driver = None
 
         if interval_index >= len(intervals) and not row_failed:
-            mark_done_in_excel(str(reference_path), idx, done_col)
-            success_count += 1
-            row_completed = True
+            try:
+                etc_folder = (
+                    (SCRIPT_DIR / configured_etc_folder).resolve()
+                    if configured_etc_folder
+                    else get_etc_files_folder(plaza_name)
+                )
+                etc_folder.mkdir(parents=True, exist_ok=True)
+                download_etc_files(
+                    plaza_name,
+                    date_range_start,
+                    date_range_end,
+                    etc_folder,
+                )
+                journey_lookup = load_etc_mop_lookup(
+                    etc_folder,
+                    lookup_id_source=etc_id_source,
+                )
+                if downloaded_report_paths and not journey_lookup:
+                    raise RuntimeError(
+                        f"No ETC lookup entries found in {etc_folder}."
+                    )
+                enriched, enrichment_failed = process_report_files(
+                    downloaded_report_paths,
+                    journey_lookup,
+                )
+                if enrichment_failed:
+                    raise RuntimeError(
+                        f"Journey Type enrichment failed for {enrichment_failed} report(s)."
+                    )
+                status = f"Success: {enriched} report(s) enriched"
+                if enrichment_status_col:
+                    update_reference_cell(
+                        str(reference_path),
+                        idx,
+                        enrichment_status_col,
+                        status,
+                    )
+                mark_done_in_excel(str(reference_path), idx, done_col)
+                success_count += 1
+                row_completed = True
+            except Exception as exc:
+                print(f"Journey Type enrichment failed: {exc}")
+                if enrichment_status_col:
+                    update_reference_cell(
+                        str(reference_path),
+                        idx,
+                        enrichment_status_col,
+                        f"Failed: {exc}",
+                    )
+                fail_count += 1
 
         if not row_completed and interval_index < len(intervals):
             print(f"Failed to complete row {idx + 2}.")
@@ -1626,12 +1748,15 @@ def process_reference_file(
 
 def main():
     try:
-        date_range_start, date_range_end = get_process_date_range_strings()
+        date_range_start, date_range_end = get_yes_report_date_range_strings()
     except (RuntimeError, ValueError) as exc:
         print(f"\nError: {exc}")
         return
 
-    print(f"Using process date range from .env: {date_range_start} to {date_range_end}")
+    print(
+        f"Using YES report date range from .env: "
+        f"{date_range_start} to {date_range_end}"
+    )
     process_reference_file(
         excel_file_path=REFERENCE_EXCEL,
         headless=False,

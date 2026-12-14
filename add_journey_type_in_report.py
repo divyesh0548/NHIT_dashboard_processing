@@ -151,16 +151,20 @@ def get_etc_files_folder(plaza_name: str) -> Path:
     return folder
 
 
-def get_etc_lookup_id_column_names() -> list[str]:
+def get_etc_lookup_id_column_names(source: str | None = None) -> list[str]:
     """Return the ETC transaction ID column list selected in configuration."""
-    source = str(ETC_LOOKUP_ID_COLUMN_SOURCE).strip().lower()
-    if source not in ETC_LOOKUP_ID_COLUMN_OPTIONS:
+    selected_source = (
+        str(ETC_LOOKUP_ID_COLUMN_SOURCE).strip().lower()
+        if source is None
+        else str(source).strip().lower()
+    )
+    if selected_source not in ETC_LOOKUP_ID_COLUMN_OPTIONS:
         valid = ", ".join(sorted(ETC_LOOKUP_ID_COLUMN_OPTIONS))
         raise ValueError(
-            f"Invalid ETC_LOOKUP_ID_COLUMN_SOURCE='{ETC_LOOKUP_ID_COLUMN_SOURCE}'. "
+            f"Invalid ETC lookup ID source='{selected_source}'. "
             f"Expected one of: {valid}"
         )
-    return ETC_LOOKUP_ID_COLUMN_OPTIONS[source]
+    return ETC_LOOKUP_ID_COLUMN_OPTIONS[selected_source]
 
 
 def find_column(df: pd.DataFrame, column_names: list[str]) -> str | None:
@@ -363,6 +367,7 @@ def read_tabular_file(
 def read_etc_tabular_file(
     file_path: Path,
     txn_id_column_names: list[str],
+    scan_rows: int = HEADER_SCAN_ROW_COUNT,
 ) -> tuple[pd.DataFrame | None, int | None]:
     """
     Read an ETC file using a header row detected within the first scan rows.
@@ -371,7 +376,7 @@ def read_etc_tabular_file(
     header_row_idx = detect_header_row_index(
         file_path,
         [txn_id_column_names],
-        scan_rows=HEADER_SCAN_ROW_COUNT,
+        scan_rows=scan_rows,
     )
     df = read_tabular_file(
         file_path,
@@ -485,13 +490,20 @@ def write_tabular_file(file_path: Path, df: pd.DataFrame) -> None:
 def load_etc_mop_lookup(
     etc_folder: Path,
     txn_id_column_names: list[str] | None = None,
+    lookup_id_source: str | None = None,
+    header_scan_row_count: int | None = None,
 ) -> dict[str, str]:
     """
     Build transaction-id -> MOP lookup from all ETC files in the folder.
     IDs are normalized (letters/digits only; whitespace and special chars removed).
     """
     if txn_id_column_names is None:
-        txn_id_column_names = get_etc_lookup_id_column_names()
+        txn_id_column_names = get_etc_lookup_id_column_names(lookup_id_source)
+    scan_rows = (
+        HEADER_SCAN_ROW_COUNT
+        if header_scan_row_count is None
+        else int(header_scan_row_count)
+    )
 
     lookup: dict[str, str] = {}
     etc_files = sorted(
@@ -507,7 +519,11 @@ def load_etc_mop_lookup(
     print(f"\nBuilding lookup from {len(etc_files)} ETC file(s)...")
 
     for file_path in etc_files:
-        df, header_row_idx = read_etc_tabular_file(file_path, txn_id_column_names)
+        df, header_row_idx = read_etc_tabular_file(
+            file_path,
+            txn_id_column_names,
+            scan_rows=scan_rows,
+        )
         if df is None or df.empty:
             continue
 
@@ -517,14 +533,14 @@ def load_etc_mop_lookup(
         if not txn_id_col:
             print(
                 f"  Skipping {file_path.name}: transaction ID column not found "
-                f"for source '{ETC_LOOKUP_ID_COLUMN_SOURCE}' "
-                f"within first {HEADER_SCAN_ROW_COUNT} row(s)."
+                f"for source '{lookup_id_source or ETC_LOOKUP_ID_COLUMN_SOURCE}' "
+                f"within first {scan_rows} row(s)."
             )
             continue
         if not mop_col:
             print(
                 f"  Skipping {file_path.name}: MOP/Trip Type column not found "
-                f"within first {HEADER_SCAN_ROW_COUNT} row(s)."
+                f"within first {scan_rows} row(s)."
             )
             continue
 
@@ -633,6 +649,21 @@ def process_input_folder(input_folder: Path, lookup: dict[str, str]) -> tuple[in
         else:
             failed += 1
 
+    return success, failed
+
+
+def process_report_files(
+    file_paths: list[Path],
+    lookup: dict[str, str],
+) -> tuple[int, int]:
+    """Enrich only the report files produced by the current download run."""
+    success = 0
+    failed = 0
+    for file_path in file_paths:
+        if process_report_file(file_path, lookup):
+            success += 1
+        else:
+            failed += 1
     return success, failed
 
 
