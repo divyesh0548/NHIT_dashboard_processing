@@ -546,6 +546,54 @@ def open_date_range_picker(driver, wait):
         return False
 
 
+def set_date_range_picker_dates(driver, from_date, to_date):
+    """Set and verify exact dates through the portal's daterangepicker API."""
+    from_value = from_date.strftime("%Y-%m-%d")
+    to_value = to_date.strftime("%Y-%m-%d")
+    try:
+        selected_range = driver.execute_script(
+            """
+            const input = document.getElementById("dateRange");
+            const jq = window.jQuery || window.$;
+            const momentFn = window.moment;
+            if (!input || typeof jq !== "function" || typeof momentFn !== "function") {
+                return null;
+            }
+
+            const picker = jq(input).data("daterangepicker");
+            if (!picker) return null;
+
+            picker.setStartDate(momentFn(arguments[0], "YYYY-MM-DD", true));
+            picker.setEndDate(momentFn(arguments[1], "YYYY-MM-DD", true));
+            return {
+                from: picker.startDate.format("YYYY-MM-DD"),
+                to: picker.endDate.format("YYYY-MM-DD")
+            };
+            """,
+            from_value,
+            to_value,
+        )
+    except Exception as exc:
+        print(f"Could not set date range through the portal date picker: {exc}")
+        return False
+
+    if not selected_range:
+        print("Portal date picker API was not available; refusing to export an unchecked range.")
+        return False
+
+    actual_from = selected_range.get("from")
+    actual_to = selected_range.get("to")
+    if actual_from != from_value or actual_to != to_value:
+        print(
+            "Date picker range verification failed: "
+            f"requested {from_value} to {to_value}, got {actual_from} to {actual_to}."
+        )
+        return False
+
+    print(f"Verified date range in picker: {actual_from} to {actual_to}")
+    return True
+
+
 def get_from_date(driver, wait):
     """
     Read the 'from' date from the date range picker.
@@ -1191,7 +1239,7 @@ def handle_download_popup(driver, wait):
 
 def click_top_download_button(driver, wait):
     """
-    Wait for tbody to appear and click the download button of the top-most row.
+    Wait for the first downloadCsv link in the report table and click it.
     
     Args:
         driver: WebDriver instance
@@ -1201,26 +1249,24 @@ def click_top_download_button(driver, wait):
         bool: True if successful, False otherwise
     """
     try:
-        print("Waiting for download table to appear...")
-        
-        # Wait for tbody to be present
-        tbody = wait.until(
-            EC.presence_of_element_located((By.CSS_SELECTOR, "tbody[role='alert']"))
+        print("Waiting for a download link in the report table...")
+
+        # The current table uses a plain <tbody> and no longer has role="alert".
+        # Match the downloadCsv links directly so the selector survives table markup changes.
+        download_locator = (
+            By.CSS_SELECTOR,
+            "#tbldiv a.btn.btn-primary.btn-mini[onclick*='downloadCsv(']",
         )
-        
-        # Wait a bit for rows to load
-        time.sleep(2)
-        
-        # Find all download buttons in the tbody
-        download_buttons = tbody.find_elements(By.CSS_SELECTOR, "a.btn.btn-primary.btn-mini[onclick*='downloadCsv']")
-        
-        if not download_buttons:
-            print("No download buttons found in the table.")
-            return False
-        
-        # Click the first (top-most) download button
+        download_buttons = wait.until(
+            EC.presence_of_all_elements_located(download_locator)
+        )
+
+        # Click the first (top-most) download link in the table.
         top_button = download_buttons[0]
-        print(f"Clicking top download button (found {len(download_buttons)} total buttons)...")
+        print(
+            f"Clicking first download link "
+            f"(found {len(download_buttons)} total)..."
+        )
         
         # Get the onclick attribute to see what will be downloaded
         onclick_attr = top_button.get_attribute("onclick")
@@ -1740,19 +1786,35 @@ def download_idfc_file(username, password, from_date=None, to_date=None, plaza_n
                 print("✓ 'Reader Read Date' selected successfully. Proceeding...")
                 print("="*60)
                 
-                # Open date range picker
-                open_date_range_picker(driver, wait)
-                
-                # Select 'from' date if provided
-                if from_date:
-                    select_from_date(driver, wait, from_date)
-                
-                # Select 'to' date if provided
-                if to_date:
-                    select_to_date(driver, wait, to_date)
-                
-                # Click Apply button to apply the date range
-                click_apply_button(driver, wait)
+                # Open the date range picker and verify the exact requested dates.
+                if not open_date_range_picker(driver, wait):
+                    print("Could not open the date range picker; aborting this interval.")
+                    shutdown_idfc_driver(driver)
+                    driver = None
+                    return False
+
+                if from_date and to_date:
+                    date_range_selected = set_date_range_picker_dates(
+                        driver, from_date, to_date
+                    )
+                else:
+                    date_range_selected = True
+                    if from_date:
+                        date_range_selected = select_from_date(driver, wait, from_date)
+                    if date_range_selected and to_date:
+                        date_range_selected = select_to_date(driver, wait, to_date)
+
+                if not date_range_selected:
+                    print("Requested dates were not selected; aborting without exporting.")
+                    shutdown_idfc_driver(driver)
+                    driver = None
+                    return False
+
+                if not click_apply_button(driver, wait):
+                    print("Could not apply the verified date range; aborting this interval.")
+                    shutdown_idfc_driver(driver)
+                    driver = None
+                    return False
                 
                 # Select plaza from dropdown
                 select_plaza_from_dropdown(driver, wait, plaza_name=plaza_name)
